@@ -1,344 +1,319 @@
 # ✋ CNN Sign Language Alphabet Classifier
 
-**Reconnaissance des lettres de l'alphabet en langue des signes américaine (ASL) à partir d'images grâce au Deep Learning et aux réseaux de neurones convolutifs (CNN).**
+**Reconnaissance des lettres de l'alphabet en langue des signes américaine (ASL) à partir d'images, avec un CNN — et une analyse honnête de ce qui fait vraiment marcher le modèle.**
+
+> **Résultat principal : 99,67 % d'accuracy sur le jeu de test (24 erreurs sur 7 172), top-3 à 100 %,
+> et une seule paire de lettres explique 23 des 24 erreurs.**
+
+---
 
 ## 📌 Description du projet
 
-Ce projet consiste à développer un modèle de Deep Learning capable de reconnaître les lettres de l'alphabet de la langue des signes américaine (*American Sign Language – ASL*) à partir d'images de mains.
+Ce projet classifie des images de mains (28 × 28 pixels, niveaux de gris) en **24 lettres** de l'alphabet ASL,
+à partir du dataset **Sign Language MNIST**.
 
-Il s'appuie sur le dataset **Sign Language MNIST**, composé d'images en niveaux de gris de 28 × 28 pixels.
+L'objectif n'est pas seulement d'obtenir un bon score, mais de répondre à trois questions :
 
-Le projet explore plusieurs approches de classification d'images :
+1. **Qu'est-ce qui fait progresser la performance** — les données, la représentation, ou l'architecture ?
+2. **Où le modèle échoue-t-il**, et pourquoi ?
+3. **Un modèle pré-entraîné** (VGG16) fait-il mieux qu'un CNN conçu pour ce problème ?
 
-- Analyse exploratoire et prétraitement des données.
-- Normalisation et restructuration des images.
-- Construction et entraînement d'un réseau de neurones convolutif (CNN).
-- Optimisation de l'entraînement avec EarlyStopping.
-- Évaluation des performances et analyse des prédictions.
-- Transfer Learning avec VGG16 pré-entraîné sur ImageNet.
-- Recherche d'hyperparamètres avec GridSearchCV et SciKeras.
+Le notebook est entièrement exécuté, avec ses sorties, ses figures et ses interprétations.
 
-L'objectif est de comparer un CNN développé spécifiquement pour ce problème avec une architecture profonde pré-entraînée.
+---
 
 ## 📂 Dataset
 
-**Dataset :** Sign Language MNIST
-
-Le dataset est composé de deux fichiers CSV :
-
-- `sign_mnist_train.csv` : données d'entraînement.
-- `sign_mnist_test.csv` : données de test.
+**Sign Language MNIST** — deux fichiers CSV (`label` + `pixel1` … `pixel784`).
 
 | Caractéristique | Valeur |
 |---|---|
 | Images d'entraînement | 27 455 |
 | Images de test | 7 172 |
-| Dimensions originales | 28 × 28 pixels |
-| Nombre de pixels | 784 |
-| Format | Niveaux de gris |
-| Nombre de lettres représentées | 24 |
+| Dimensions | 28 × 28 pixels, niveaux de gris |
+| Classes | **24** (A–Z sans J ni Z, qui exigent un mouvement) |
+| Images identiques entre train et test | **0** (fuite vérifiée par empreinte) |
+| Classe la plus petite / la plus grande (train) | 957 (E) / 1 294 (R) — ratio 1,35 |
+| Classe majoritaire (test) | 6,94 % → plancher d'un classifieur naïf |
 
-### Structure des données
+**Particularité essentielle** : ce ne sont **pas** des pictogrammes binaires comme le MNIST classique, mais des
+**photographies recadrées** (fond clair, main plus foncée, exposition variable). Toute la stratégie de
+prétraitement en découle.
 
-Chaque ligne représente une image de main.
+---
 
-- `label` : classe correspondant à la lettre.
-- `pixel1` à `pixel784` : intensité des pixels, comprise entre 0 et 255.
+## 🧹 Audit et analyse exploratoire
 
-Les lettres **J et Z sont exclues** du dataset original, car elles nécessitent un mouvement pour être représentées correctement.
+* Valeurs manquantes, doublons, images vides : contrôlés et tabulés.
+* **Distribution des classes** : quasi équilibrée (ratio 1,35) → aucun rééquilibrage nécessaire.
+* **Image moyenne par classe** : les silhouettes des gestes ressortent nettement, l'éclairage se moyenne.
+* **Écart-type spatial** : la variabilité est **plus forte sur les bords** (gradient 0,0186) que **au centre**
+  (0,0078) — les mains débordent souvent du cadre. Aucun pixel n'est toujours noir.
+* **Intensités** : distributions train/test superposables (moyenne 0,625 vs 0,630) → **pas de décalage de
+  domaine**, mais **32 % des images** s'écartent de plus de 0,10 de la médiane d'exposition.
+* **Morphologie** : bbox médiane = 73 % du cadre, taux d'encre médian 20 % ; les lettres compactes (S, M, V)
+  s'opposent aux lettres étalées (P, Q, W).
 
-Les labels conservent leurs indices d'origine : les classes vont de 0 à 24, avec l'indice 9 absent.
+---
 
-## 🧹 Prétraitement des données
+## 🛠️ Feature engineering
 
-### 1. Chargement des données
+### 1. Prétraitement de l'éclairage (section 3)
 
-Les fichiers CSV sont chargés avec Pandas :
+Quatre variantes comparées avec un classifieur identique, chacun choisissant **sa propre régularisation** :
 
-```python
-x_train = pd.read_csv("./sign_mnist_train.csv")
-x_test = pd.read_csv("./sign_mnist_test.csv")
-```
+| Prétraitement | Accuracy (ridge, 8k images) |
+|---|---:|
+| **CLAHE** (égalisation adaptative locale) | **42,68 %** |
+| z-score par image | 38,04 % |
+| z-score global | 38,01 % |
+| brut | 37,90 % |
 
-La colonne `label` est séparée des données représentant les pixels.
+**Interprétation** : les normalisations globales sont **neutres** (transformation affine absorbée par le biais
+du modèle ou par BatchNorm), tandis que CLAHE apporte **+4,8 points** parce qu'il renforce le **contraste local**
+— c'est-à-dire les contours des doigts, seul signal réellement discriminant. CLAHE est retenu pour tout le reste
+du pipeline.
 
-### 2. Transformation en images
+### 2. Descripteurs de forme (section 4)
 
-Les 784 pixels de chaque ligne sont restructurés en images de 28 × 28 pixels.
+* **HOG** : 1 296 dimensions par image (orientations de gradients, normalisation par bloc).
+* **8 features géométriques interprétables** : exposition, contraste, taux d'encre, centre de masse,
+  symétrie, densités de contours.
 
-### 3. Normalisation
+Le pouvoir discriminant individuel (eta²) est dominé par les **contours** (`contours_v` = 0,530,
+`contours_h` = 0,406) et non par la position ou la symétrie (0,12). Aucune feature seule ne dépasse 0,53 : il
+faut une description spatiale riche.
 
-Les valeurs des pixels sont converties en nombres flottants et normalisées entre 0 et 1 :
+**ACP / t-SNE** : les 2 premières composantes ne captent que 11,8 % de la variance et les classes se chevauchent
+en projection linéaire ; le t-SNE révèle en revanche des îlots séparés → les classes sont séparables **par une
+frontière non linéaire**. C'est l'argument du CNN.
 
-```python
-x_train = x_train.astype("float32") / 255.0
-x_test = x_test.astype("float32") / 255.0
-```
+### 3. Augmentation (section 6)
 
-### 4. Reshape pour le CNN
+Rotation ±8°, translation ±8 %, zoom ±8 % — et **pas de miroir horizontal**, volontairement : en ASL, une lettre
+retournée n'est plus cette lettre, l'augmentation miroir injecterait du bruit d'étiquette.
 
-Les images sont adaptées au format attendu par TensorFlow/Keras :
+---
 
-```python
-x_train = x_train.reshape(-1, 28, 28, 1)
-x_test = x_test.reshape(-1, 28, 28, 1)
-```
+## ⚖️ Baseline classique : où se situe la barre ?
 
-Le dernier axe correspond au canal de couleur (grayscale).
+| Représentation | Accuracy | Gain vs précédent |
+|---|---:|---:|
+| Classe majoritaire (référence naïve) | 6,94 % | — |
+| Ridge sur pixels bruts | 39,63 % | +32,7 pts |
+| Ridge sur pixels + CLAHE | 41,89 % | +2,3 pts |
+| **Ridge sur HOG + géométrie (1 304 dim)** | **89,91 %** | **+48,0 pts** |
 
-### 5. Encodage des labels
+**Interprétation** : sur des images de 28 × 28, **la représentation compte plus que le classifieur**. Le même
+modèle linéaire passe de 42 % à 90 % selon les features. 89,91 % devient donc la barre que le CNN doit battre.
 
-Les labels sont convertis en représentation One-Hot Encoding :
+---
 
-```python
-y_train = to_categorical(y_train, num_classes=25)
-y_test = to_categorical(y_test, num_classes=25)
-```
-
-## 🧠 Modèle CNN personnalisé
+## 🧠 Modèle CNN
 
 ### Architecture
 
-Un réseau de neurones convolutif a été développé spécifiquement pour la reconnaissance des signes.
-
-Il comprend trois blocs convolutionnels :
-
-| Couche | Configuration |
+| Bloc | Configuration |
 |---|---|
-| Input | 28 × 28 × 1 |
-| Conv2D | 32 filtres, noyau 3 × 3, ReLU |
-| MaxPooling2D | 2 × 2 |
-| Dropout | 0.25 |
-| Conv2D | 64 filtres, noyau 3 × 3, ReLU |
-| MaxPooling2D | 2 × 2 |
-| Dropout | 0.25 |
-| Conv2D | 128 filtres, noyau 3 × 3, ReLU |
-| MaxPooling2D | 2 × 2 |
-| Dropout | 0.30 |
-| Flatten | Vectorisation |
-| Dense | 128 neurones, ReLU |
-| Dropout | 0.40 |
-| Output | 25 neurones, Softmax |
+| Entrée | 28 × 28 × 1 |
+| Conv 1 | 32 filtres 3 × 3, ReLU, BatchNorm, MaxPool 2 × 2, Dropout 0,20 |
+| Conv 2 | 64 filtres 3 × 3, ReLU, BatchNorm, MaxPool 2 × 2, Dropout 0,25 |
+| Conv 3 | 128 filtres 3 × 3, ReLU, BatchNorm, MaxPool 2 × 2, Dropout 0,30 |
+| Agrégation | GlobalAveragePooling (au lieu de Flatten) |
+| Tête | Dense 128 ReLU, Dropout 0,40, Dense 24 Softmax |
 
-Le modèle possède **243 481 paramètres entraînables**.
-
-### Compilation
-
-Le modèle utilise :
-
-- Optimiseur : Adam.
-- Learning rate : 0.001.
-- Fonction de perte : Categorical Crossentropy.
-- Métrique : Accuracy.
+**113 176 paramètres** (contre 243 481 pour la version précédente). L'agrégation globale réduit la taille de la
+tête et donc le surapprentissage.
 
 ### Entraînement
 
-L'entraînement est configuré avec :
+* Optimiseur Adam (lr = 1e-3), perte `sparse_categorical_crossentropy`.
+* Split **train / validation 85 / 15** stratifié ; le test n'est **jamais** utilisé avant l'évaluation finale.
+* Augmentation appliquée **au train uniquement**.
+* EarlyStopping (patience 5, restauration des meilleurs poids) + ReduceLROnPlateau.
+* 30 epochs maximum → **arrêt à 25 epochs**, **6,4 min** sur 2 cœurs CPU.
 
-- 30 epochs maximum.
-- Batch size : 64.
-- Validation split : 20 %.
-- EarlyStopping avec une patience de 5 epochs.
-- Restauration des meilleurs poids avec `restore_best_weights=True`.
+---
 
-Cette stratégie permet de limiter le surapprentissage et de conserver les meilleurs poids obtenus pendant l'entraînement.
+## 📊 Résultats
 
-## 📊 Évaluation du CNN
+### CNN — jeu de test (7 172 images)
 
-Le modèle est évalué sur les 7 172 images du jeu de test.
-
-<details>
-<summary>Résultats du modèle CNN</summary>
-
-| Métrique | Résultat |
+| Métrique | Valeur |
 |---|---:|
-| Test Loss | 0.1646 |
-| Test Accuracy | **97.00 %** |
+| Accuracy | **99,67 %** |
+| Macro-F1 | 0,9954 |
+| Top-3 accuracy | **100,00 %** |
+| Erreurs | **24** |
+| Rappel minimal (classe V) | 0,934 |
+| Précision minimale (classe R) | 0,862 |
 
-</details>
+### Analyse des erreurs
 
-L'accuracy est également vérifiée avec `accuracy_score` de Scikit-Learn.
+| Vraie | Prédite | Nombre |
+|---|---|---:|
+| **V** | **R** | **23** |
+| H | G | 1 |
 
-Une matrice de confusion est générée afin d'analyser les prédictions correctes et les erreurs de classification.
+**Interprétation** : `V` et `R` partagent la même structure (index et majeur tendus) et ne diffèrent que par le
+**croisement des doigts**, invisible à 28 × 28. **Le facteur limitant est la résolution des données, pas le
+modèle.** Grad-CAM confirme que le réseau regarde la bonne zone (les doigts) : l'information manquante n'y est
+simplement pas représentable.
 
-Le notebook permet également de visualiser les premières prédictions en comparant la lettre prédite avec la véritable lettre.
+### Calibration et rejet
 
-## 🔍 Transfer Learning avec VGG16
+| Seuil de confiance | Images conservées | Accuracy sur ces images |
+|---|---:|---:|
+| 0,5 | 99,8 % | 99,73 % |
+| 0,9 | 98,5 % | **100,00 %** |
+| 0,99 | 95,6 % | **100,00 %** |
 
-### Pourquoi VGG16 ?
+Confiance moyenne : 0,9959 (correct) vs 0,6980 (erreurs) ; ECE ≈ 0,051. **Refuser 1,5 % des images les moins
+sûres suffit à obtenir zéro erreur** : c'est la conclusion la plus directement actionnable du projet.
 
-Une deuxième approche est explorée avec **VGG16**, un réseau de neurones convolutif pré-entraîné sur ImageNet.
+---
 
-L'objectif est de comparer les performances d'un modèle pré-entraîné avec celles du CNN personnalisé.
+## 🔍 Transfer learning : VGG16
 
-### Adaptation des données
+Backbone **gelé** (14,7 M de paramètres pré-entraînés sur ImageNet), extraction des descripteurs en une passe
+(512 dimensions, 89 s), puis entraînement d'une petite tête dense.
 
-VGG16 attend des images RGB à trois canaux.
+| Modèle | Paramètres entraînés | Accuracy test |
+|---|---:|---:|
+| VGG16 gelé + tête | 137 496 | 96,37 % |
+| **CNN maison** | **113 176** | **99,67 %** |
 
-Les images originales en niveaux de gris sont donc converties en trois canaux en répétant la même information :
+**Interprétation** : VGG16 reste **3,3 points derrière** un CNN 130 fois plus petit. Trois causes : la
+**résolution** (filtres appris sur 224 × 224, appliqués ici à 32 × 32), le **domaine** (ImageNet ≠ silhouettes de
+mains) et la **granularité** (512 nombres pour résumer tout le geste). Le transfer learning donne 96 %
+« gratuitement », mais ne remplace pas un modèle adapté.
 
-```python
-x_train_vgg16 = np.repeat(x_train, 3, axis=-1)
-x_test_vgg16 = np.repeat(x_test, 3, axis=-1)
-```
+---
 
-Les images sont ensuite redimensionnées de 28 × 28 à 32 × 32 pixels à l'aide de `Resizing`.
+## ⚙️ Recherche d'hyperparamètres
 
-### Architecture
+Recherche **écrite à la main** (8 configurations × 2 folds stratifiés × 8 epochs, sur 6 000 images) :
 
-Le modèle utilise :
+| Filtres | Dropout | LR | CV accuracy |
+|---:|---:|---:|---:|
+| **32** | **0,20** | **1e-3** | **70,73 % ± 11,07** |
+| 32 | 0,35 | 1e-3 | 58,88 % |
+| 16 | 0,20 | 1e-3 | 48,08 % |
+| 16 | 0,35 | 1e-3 | 45,35 % |
+| 32 | 0,20 | 1e-4 | 24,65 % |
 
-- VGG16 avec les poids pré-entraînés sur ImageNet.
-- `include_top=False` pour supprimer la tête de classification originale.
-- Les couches du backbone sont gelées (`trainable=False`).
-- Une couche Flatten.
-- Une couche Dense de 128 neurones avec activation ReLU.
-- Une couche de sortie Softmax de 25 neurones.
+Le **learning rate** et le **nombre de filtres** dominent ; le dropout est presque sans effet. Réentraînée
+12 epochs sur ces 6 000 images, la meilleure configuration atteint **84,63 %** sur le test — 15 points sous le
+modèle principal, uniquement à cause du **budget** (4 × moins d'images, 2 × moins d'epochs).
 
-Seules les nouvelles couches de classification sont entraînables.
+> **Note méthodologique.** `GridSearchCV` + SciKeras a été essayé puis écarté : tous les scores tombaient au
+> niveau du hasard (~7 %) parce que les **statistiques mobiles de BatchNorm** n'ont pas le temps de converger sur
+> des entraînements aussi courts. Corrigé (`momentum=0,9`) et documenté dans le notebook.
 
-### Entraînement
+---
 
-- Optimiseur : Adam.
-- Fonction de perte : Categorical Crossentropy.
-- Nombre d'epochs : 10.
-- Validation split : 20 %.
+## 🏁 Comparaison finale
 
-### Résultats VGG16
+| Rang | Modèle | Accuracy | Écart vs CNN |
+|---:|---|---:|---:|
+| 1 | **CNN maison (augmenté)** | **99,67 %** | — |
+| 2 | VGG16 gelé + tête | 96,37 % | −3,3 pts |
+| 3 | Ridge sur HOG + géométrie | 89,91 % | −9,8 pts |
+| 4 | CNN tuné (6k images) | 84,63 % | −15,0 pts |
+| 5 | Ridge sur pixels + CLAHE | 41,89 % | −57,8 pts |
+| 6 | Ridge sur pixels bruts | 39,63 % | −60,0 pts |
+| 7 | Classe majoritaire | 6,94 % | −92,7 pts |
 
-| Métrique | Résultat |
-|---|---:|
-| Test Loss | 0.1928 |
-| Test Accuracy | **94.55 %** |
+Les erreurs des deux familles de modèles sont **disjointes** : HOG échoue sur 724 images que le CNN réussit, et
+le CNN n'échoue que sur 24 images que HOG réussit. Le CNN domine, mais les deux approches ne « voient » pas la
+même chose.
 
-## ⚖️ Comparaison des modèles
+---
 
-Les deux architectures sont évaluées sur le même jeu de test.
+## 🚀 Installation et exécution
 
-| Modèle | Accuracy Test |
-|---|---:|
-| CNN personnalisé | **97.00 %** |
-| VGG16 (Transfer Learning) | 94.55 % |
-
-### Conclusion
-
-Le CNN personnalisé obtient les meilleures performances avec une accuracy de 97 %.
-
-Malgré sa profondeur et ses poids pré-entraînés, VGG16 n'améliore pas les résultats sur ce dataset.
-
-Cette comparaison montre qu'une architecture CNN adaptée à un problème spécifique peut être plus efficace qu'un réseau profond pré-entraîné, notamment lorsque les images sont de faible résolution et que le problème de classification est relativement ciblé.
-
-## 🔧 Recherche d'hyperparamètres avec GridSearchCV
-
-Une dernière partie du notebook explore l'optimisation des hyperparamètres avec **GridSearchCV et SciKeras**.
-
-Une fonction `create_cnn_model_tuning()` permet de construire un CNN configurable.
-
-### Hyperparamètres testés
-
-| Paramètre | Valeurs testées |
-|---|---|
-| Activation | ReLU, Sigmoid |
-| Optimizer | Adam, RMSprop |
-| Nombre de filtres de base (`nb_units`) | 64, 128 |
-| Dropout rate | 0.25, 0.35 |
-| Learning rate | 0.001, 0.0001 |
-
-La recherche utilise :
-
-- GridSearchCV.
-- Validation croisée à 3 folds.
-- Accuracy comme métrique de sélection.
-- 10 epochs par entraînement.
-- Batch size de 64.
-- `refit=True` pour réentraîner le meilleur estimateur sur les données fournies.
-
-Cette grille représente 32 combinaisons d'hyperparamètres et jusqu'à 96 entraînements pour la validation croisée, hors réentraînement final.
-
-**Remarque :** cette section constitue une expérimentation complémentaire. Les résultats chiffrés de la recherche ne sont pas documentés dans les sorties enregistrées du notebook. Le meilleur score et les meilleurs paramètres doivent donc être vérifiés après exécution.
-
-Le notebook prévoit également une évaluation du meilleur modèle et sa sauvegarde sous le nom `model.pkl` avec Joblib.
-
-## 🚀 Technologies utilisées
-
-- **Python 3.x**
-- **TensorFlow / Keras** : création et entraînement des réseaux de neurones.
-- **Scikit-Learn** : métriques et GridSearchCV.
-- **SciKeras** : intégration Keras et Scikit-Learn.
-- **Pandas** : manipulation des données.
-- **NumPy** : traitement des tableaux et des images.
-- **Matplotlib** : visualisation des images et des résultats.
-- **Seaborn** : visualisation des courbes et graphiques.
-- **Joblib** : sauvegarde du modèle dans la partie optimisation.
-
-## ▶️ Installation et exécution
-
-### 1. Cloner le dépôt
+### 1. Dépendances
 
 ```bash
-git clone https://github.com/username/sign-language-cnn.git
-cd sign-language-cnn
+pip install tensorflow pandas numpy matplotlib seaborn scikit-learn scikit-image
 ```
 
-### 2. Installer les dépendances
+> `scikeras` n'est **plus** requis (la recherche d'hyperparamètres est écrite à la main).
 
-```bash
-pip install tensorflow pandas numpy matplotlib seaborn scikit-learn scikeras joblib
-```
+### 2. Données
 
-### 3. Ajouter les fichiers du dataset
-
-Placer les deux fichiers CSV à la racine du projet :
+Placer les deux CSV à la racine :
 
 ```text
 sign_mnist_train.csv
 sign_mnist_test.csv
 ```
 
-### 4. Lancer le notebook
-
-Ouvrir Jupyter Notebook :
+### 3. Exécution
 
 ```bash
 jupyter notebook
 ```
 
-Puis ouvrir :
+Ouvrir `sign-mnist.ipynb` et exécuter les cellules **dans l'ordre**.
 
-```text
-sign-mnist.ipynb
-```
+**Durée observée** (2 cœurs CPU, sans GPU) : ~20 min au total, dont 6,4 min pour le CNN, 89 s pour l'extraction
+des descripteurs VGG16 et 3,4 min pour la recherche d'hyperparamètres. Une connexion Internet est nécessaire au
+premier chargement des poids ImageNet.
 
-Exécuter les cellules dans l'ordre pour effectuer le prétraitement, entraîner les modèles, évaluer leurs performances et lancer les expérimentations.
+**Reproductibilité** : `SEED = 42` (`keras.utils.set_random_seed`), splits stratifiés, versions figées ci-dessous.
 
-**Prérequis :** une connexion Internet peut être nécessaire lors du premier chargement des poids ImageNet de VGG16.
+| Bibliothèque | Version utilisée |
+|---|---|
+| Python | 3.12 |
+| TensorFlow | 2.17.0 |
+| Keras | 3.15.1 |
+| NumPy | 1.26.4 |
+| pandas | 3.0.6 |
+| scikit-learn | 1.9.1 |
+
+---
 
 ## 📁 Organisation du projet
 
 ```text
 sign-language-cnn/
 │
-├── sign-mnist.ipynb
-│
+├── sign-mnist.ipynb          # Notebook complet, exécuté (sorties + interprétations)
 ├── sign_mnist_train.csv
 ├── sign_mnist_test.csv
-│
-├── model.pkl              # Généré par la partie GridSearchCV
-│
+├── models/
+│   └── asl_cnn.keras         # Modèle sauvegardé (1,4 Mo), rechargé en section 13
 └── README.md
 ```
 
-## 📈 Améliorations possibles
+---
 
-Plusieurs pistes peuvent être envisagées pour aller plus loin :
+## 📈 Limites
 
-- Ajouter la reconnaissance des lettres J et Z grâce à l'analyse de séquences vidéo.
-- Tester des architectures modernes comme EfficientNet ou MobileNetV3.
-- Améliorer la généralisation du modèle sur des images réelles.
-- Ajouter des techniques d'augmentation de données.
-- Développer une interface interactive avec Streamlit.
-- Intégrer une reconnaissance en temps réel à partir d'une webcam.
-- Déployer le modèle sur mobile avec TensorFlow Lite.
+* Le jeu de test provient de la **même source** que l'entraînement : les 99,67 % ne préjugent pas de la
+  robustesse sur de vraies photos (fond, peau, éclairage, cadrage variés).
+* **J et Z sont absents** : ils exigent une séquence vidéo, hors du périmètre d'une classification statique.
+* La résolution 28 × 28 **plafonne intrinsèquement** la tâche : les 23 confusions V → R ne disparaîtront pas
+  avec un modèle plus profond.
+* La recherche d'hyperparamètres porte sur un **sous-échantillon** ; elle classe les configurations, elle ne
+  produit pas le modèle final.
+* Le prétraitement CLAHE a été validé avec un modèle **linéaire** ; son effet propre sur le CNN n'a pas été
+  isolé par une ablation dédiée.
+
+---
+
+## 🔭 Pistes
+
+1. **Résolution** : réentraîner à 64 × 64 ou 96 × 96 pour lever la confusion V/R (données à ré-échantillonner).
+2. **Architectures modernes** : MobileNetV3 / EfficientNet-B0 à 96 × 96, ou un Vision Transformer compact.
+3. **Ensembles et TTA** (test-time augmentation).
+4. **Détection de la main** en amont (MediaPipe) pour passer à de vraies photos.
+5. **Déploiement** : export TensorFlow Lite / ONNX, application mobile ou webcam.
+6. **Lettres dynamiques (J, Z)** : CNN + LSTM/GRU sur séquences vidéo.
+7. **Classe de rejet** : intégrer le seuil de confiance (§8.3) comme sortie officielle du système.
+
+---
 
 ## 👤 Auteur
 

@@ -276,15 +276,22 @@ premier chargement des poids ImageNet.
 
 ## 📁 Organisation du projet
 
-```text
-sign-language-cnn/
-│
-├── sign-mnist.ipynb          # Notebook complet, exécuté (sorties + interprétations)
-├── sign_mnist_train.csv
-├── sign_mnist_test.csv
+```
+sign-mnist-cnn/
+├── LICENSE.md
+├── README.md
+├── data/
+│   ├── sign_mnist_test.csv
+│   └── sign_mnist_train.csv
 ├── models/
-│   └── asl_cnn.keras         # Modèle sauvegardé (1,4 Mo), rechargé en section 13
-└── README.md
+│   └── asl_cnn.keras
+├── original/
+│   ├── app.py
+│   ├── requirements.txt
+│   └── sign-mnist.ipynb
+├── sign-mnist.ipynb
+└── sign-mnist.pdf
+
 ```
 
 ---
